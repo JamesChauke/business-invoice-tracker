@@ -38,7 +38,7 @@ describe('CustomerSelect', () => {
 
     await screen.findByRole('option', { name: 'Zulu Traders' });
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('search=Zulu'), expect.anything());
-    await userEvent.selectOptions(screen.getByRole('combobox'), 'Zulu Traders');
+    await userEvent.selectOptions(screen.getByRole('combobox'), 'c-250');
     expect(onChange).toHaveBeenCalledWith('c-250');
   });
 

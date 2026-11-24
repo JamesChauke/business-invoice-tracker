@@ -8,8 +8,25 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import com.invoicetracker.infrastructure.config.AppProperties;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.UUID;
+import javax.crypto.spec.SecretKeySpec;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
+import com.nimbusds.jose.jwk.source.ImmutableSecret;
 
 class AuthIT extends IntegrationTest {
+    @Autowired
+    private JwtEncoder jwtEncoder;
+    @Autowired
+    private AppProperties properties;
 
     @Test
     void registerReturnsAccessTokenAndHttpOnlyRefreshCookie() {
@@ -120,5 +137,63 @@ class AuthIT extends IntegrationTest {
         assertThat(response.getBody().get("errors").findValuesAsText("field"))
                 .contains("businessName", "email", "password");
         assertThat(response.getBody().get("correlationId").asText()).isNotBlank();
+    }
+
+    @Test
+    void rejectsTokenWithInvalidSignature() {
+        Session session = register();
+
+        var wrongKey = new SecretKeySpec(
+            "incorrect-signing-secret-0123456789"
+                .getBytes(StandardCharsets.UTF_8),
+            "HmacSHA256");
+
+        var wrongEncoder = new NimbusJwtEncoder(
+            new ImmutableSecret<>(wrongKey));
+
+        Instant now = Instant.now();
+
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+            .issuer(properties.auth().issuer())
+            .subject(UUID.randomUUID().toString())
+            .issuedAt(now)
+            .expiresAt(now.plusSeconds(300))
+            .claim("bid", session.businessId())
+            .claim("email", session.email())
+            .build();
+
+        String invalidToken = wrongEncoder.encode(
+                JwtEncoderParameters.from(
+                    JwsHeader.with(MacAlgorithm.HS256).build(),
+                    claims))
+            .getTokenValue();
+
+        assertThat(get("/api/v1/auth/me", invalidToken)
+            .getStatusCode().value()).isEqualTo(401);
+    }
+
+    @Test
+    void rejectsExpiredAccessToken() {
+        Session session = register();
+
+        Instant now = Instant.now();
+
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+            .issuer(properties.auth().issuer())
+            .subject(UUID.randomUUID().toString())
+            .issuedAt(now.minusSeconds(120))
+            .expiresAt(now.minusSeconds(60))
+            .claim("bid", session.businessId())
+            .claim("email", session.email())
+            .build();
+
+        String expiredToken = jwtEncoder.encode(
+                JwtEncoderParameters.from(
+                    JwsHeader.with(MacAlgorithm.HS256).build(),
+                    claims))
+            .getTokenValue();
+
+        assertThat(get("/api/v1/auth/me", expiredToken)
+            .getStatusCode().value()).isEqualTo(401);
     }
 }

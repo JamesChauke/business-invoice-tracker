@@ -115,11 +115,19 @@ class InvoiceIT extends IntegrationTest {
                 .isEqualTo(partial.getBody().at("/payment/id"));
         assertThat(replay.getBody().at("/invoice/payments").size()).isEqualTo(1);
 
-        assertThat(pay(session, id, "5000.00", "pay-too-much")
-                        .getBody()
-                        .get("code")
-                        .asText())
-                .isEqualTo("overpayment");
+        var overpayment = pay(session, id, "5000.00", "pay-too-much");
+
+        assertThat(overpayment.getStatusCode().value()).isEqualTo(422);
+        assertThat(overpayment.getBody().get("code").asText()).isEqualTo("overpayment");
+
+        var afterOverpayment = get(path, session.token());
+
+        assertThat(afterOverpayment.getBody().get("status").asText()).isEqualTo("PARTIALLY_PAID");
+        assertThat(afterOverpayment.getBody().get("amountPaid").decimalValue())
+            .isEqualByComparingTo("1000.00");
+        assertThat(afterOverpayment.getBody().get("balanceDue").decimalValue())
+            .isEqualByComparingTo("2700.00");
+        assertThat(afterOverpayment.getBody().get("payments").size()).isEqualTo(1);
 
         var full = pay(session, id, "2700.00", "pay-2");
         assertThat(full.getBody().at("/invoice/status").asText()).isEqualTo("PAID");
@@ -260,5 +268,55 @@ class InvoiceIT extends IntegrationTest {
         var headers = new HttpHeaders();
         headers.setIfMatch(etag);
         return headers;
+    }
+
+    @Test
+    void paymentIdempotencyKeyCannotBeReusedWithDifferentAmount() {
+        Session session = register();
+        String customer = createCustomer(session, "Idempotency Co");
+        String id = createInvoice(session, customer, today, inThirtyDays).get("id").asText();
+        String path = "/api/v1/invoices/" + id;
+
+        post(path + "/send", session.token(), null);
+
+        var firstPayment = pay(session, id, "100.00", "same-payment-key");
+        assertThat(firstPayment.getStatusCode().value()).isEqualTo(201);
+
+        var reusedKey = pay(session, id, "101.00", "same-payment-key");
+
+        assertThat(reusedKey.getStatusCode().value()).isEqualTo(422);
+        assertThat(reusedKey.getBody().get("code").asText())
+            .isEqualTo("idempotency_key_reused");
+
+        var invoice = get(path, session.token());
+
+        assertThat(invoice.getBody().get("amountPaid").decimalValue())
+            .isEqualByComparingTo("100.00");
+        assertThat(invoice.getBody().get("payments").size()).isEqualTo(1);
+    }
+
+    @Test
+    void zeroAndNegativePaymentAmountsAreRejected() {
+        Session session = register();
+        String customer = createCustomer(session, "Invalid Payment Co");
+        String id = createInvoice(session, customer, today, inThirtyDays).get("id").asText();
+        String path = "/api/v1/invoices/" + id;
+
+        post(path + "/send", session.token(), null);
+
+        var zeroPayment = pay(session, id, "0.00", "zero-payment");
+        assertThat(zeroPayment.getStatusCode().value()).isEqualTo(400);
+        assertThat(zeroPayment.getBody().get("code").asText()).isEqualTo("validation_failed");
+
+        var negativePayment = pay(session, id, "-1.00", "negative-payment");
+        assertThat(negativePayment.getStatusCode().value()).isEqualTo(400);
+        assertThat(negativePayment.getBody().get("code").asText()).isEqualTo("validation_failed");
+
+        var invoice = get(path, session.token());
+
+        assertThat(invoice.getBody().get("status").asText()).isEqualTo("SENT");
+        assertThat(invoice.getBody().get("amountPaid").decimalValue())
+            .isEqualByComparingTo("0.00");
+        assertThat(invoice.getBody().get("payments").size()).isZero();
     }
 }
